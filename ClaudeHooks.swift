@@ -143,7 +143,8 @@ struct ClaudeHooks {
         return nil
     }
 
-    static func receive(_ data: Data, store: AgentEvents = AgentEvents(), now: Date = .now) throws {
+    static func receive(_ data: Data, store: AgentEvents = AgentEvents(),
+                        environment: [String: String] = ProcessInfo.processInfo.environment, now: Date = .now) throws {
         let payload = try JSONDecoder().decode(HookInput.self, from: data)
         let status: Signal
         switch payload.hook_event_name {
@@ -156,8 +157,11 @@ struct ClaudeHooks {
         default: return
         }
         let folder = payload.cwd.map { URL(fileURLWithPath: $0).lastPathComponent }
+        // Claude Desktop passes its own session ID to hooks; it is what its claude://code links accept.
+        let host = environment["CLAUDE_CODE_HOST_SESSION_ID"].flatMap { ClaudeDesktopSessions.isSessionID($0) ? $0 : nil }
+        let origin = SessionOrigin(client: environment["CLAUDE_CODE_ENTRYPOINT"], hostSession: host, cwd: payload.cwd)
         try store.report(agent: agentID, session: payload.session_id, signal: status, label: folder,
-                         keepCompletion: payload.hook_event_name == "SessionEnd", now: now)
+                         keepCompletion: payload.hook_event_name == "SessionEnd", origin: origin, now: now)
     }
 }
 

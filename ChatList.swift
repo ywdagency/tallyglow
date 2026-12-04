@@ -6,9 +6,14 @@ struct ChatRow: Identifiable {
     let agentID: String
     let agentName: String
     let chat: Chat
+    var showAgentName = false
 
     var id: String { "\(agentID)/\(chat.id)" }
-    var title: String { agentID == "codex" ? chat.title : "\(agentName) · \(chat.title)" }
+    var title: String {
+        let isBuiltIn = agentID == "codex" || agentID == ClaudeHooks.agentID
+        let name = showAgentName || !isBuiltIn ? "\(agentName) · \(chat.title)" : chat.title
+        return chat.actionNote.map { "\(name) — \($0)" } ?? name
+    }
     var isUnread: Bool { chat.isUnread == true }
     var accessibleTitle: String {
         guard let unread = chat.isUnread else { return title }
@@ -38,7 +43,8 @@ struct ChatRow: Identifiable {
     }
 
     var destination: URL? {
-        agentID == "codex" ? Self.codexDestination(chatID: chat.id) : nil
+        if let destination = chat.destination { return destination }
+        return agentID == "codex" ? Self.codexDestination(chatID: chat.id) : nil
     }
 
     static func codexDestination(chatID: String) -> URL? {
@@ -59,6 +65,7 @@ struct ChatSection: Identifiable {
 }
 
 struct ChatList {
+    let name = "Tallyglow"
     let heading: String
     let sections: [ChatSection]
     let unavailable: [String]
@@ -72,7 +79,9 @@ struct ChatList {
             let questions = Self.section(.questions, dashboard: dashboard, chats: \.questions)
             let working = Self.section(.working, dashboard: dashboard, chats: \.working)
             let ready = Self.section(.completed, dashboard: dashboard, chats: \.completed)
-            sections = Self.prioritize(questions: questions, working: working, ready: ready, limit: maximumChats)
+            let recent = Self.prioritize(questions: questions, working: working, ready: ready, limit: maximumChats)
+            let available = ready.rows.first?.isUnread == true ? [questions, ready, working] : [questions, working, ready]
+            sections = Self.includeBothAgents(in: recent, available: available)
         } else {
             heading = "Checking agents…"
             unavailable = []
@@ -87,7 +96,7 @@ struct ChatList {
     }
 
     func prefixSections(_ count: Int) -> [ChatSection] {
-        Self.limit(sections, to: count)
+        Self.includeBothAgents(in: Self.limit(sections, to: count), available: sections)
     }
 
     static func firstUnreadDestination(in dashboard: Dashboard) -> URL? {
@@ -138,10 +147,34 @@ struct ChatList {
         }
     }
 
+    private static func includeBothAgents(in recent: [ChatSection], available: [ChatSection]) -> [ChatSection] {
+        let visible = recent.flatMap(\.rows)
+        guard visible.count > 1 else { return recent }
+        let all = available.flatMap(\.rows)
+        let representatives = ["codex", ClaudeHooks.agentID].compactMap { agentID in
+            visible.first { $0.agentID == agentID } ?? all.first { $0.agentID == agentID }
+        }
+        guard representatives.count == 2 else { return recent }
+        let required = Set(representatives.map(\.id))
+        var included = Set(visible.map(\.id))
+        let missing = required.subtracting(included)
+        guard !missing.isEmpty else { return recent }
+
+        // Keep a direct entry for each built-in agent within the user's existing limit.
+        for row in visible.reversed().filter({ !required.contains($0.id) }).prefix(missing.count) {
+            included.remove(row.id)
+        }
+        included.formUnion(missing)
+        return available.compactMap { section in
+            let rows = section.rows.filter { included.contains($0.id) }
+            return rows.isEmpty ? nil : ChatSection(signal: section.signal, rows: rows)
+        }
+    }
+
     private static func section(_ signal: Signal, dashboard: Dashboard, chats: KeyPath<Snapshot, [Chat]>) -> ChatSection {
         let rows = dashboard.agents.flatMap { agent in
             (agent.snapshot?[keyPath: chats] ?? []).map { chat in
-                ChatRow(agentID: agent.id, agentName: agent.name, chat: chat)
+                ChatRow(agentID: agent.id, agentName: agent.name, chat: chat, showAgentName: dashboard.agents.count > 1)
             }
         }
         return ChatSection(signal: signal, rows: rows.sorted { first, second in
@@ -153,13 +186,13 @@ struct ChatList {
 }
 
 final class ChatHover: NSObject {
-    private weak var button: NSStatusBarButton?
+    private weak var button: NSButton?
     private var panel: NSPanel?
     private var timer: Timer?
     private var list = ChatList(dashboard: nil)
     private var menuOpen = false
 
-    func attach(to button: NSStatusBarButton) {
+    func attach(to button: NSButton) {
         self.button = button
         let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                       owner: self, userInfo: nil)
@@ -236,7 +269,7 @@ struct HoverChatList: View {
         let sections = list.prefixSections(limit)
         let hidden = list.sections.reduce(0) { $0 + $1.rows.count } - sections.reduce(0) { $0 + $1.rows.count }
         VStack(alignment: .leading, spacing: 10) {
-            Text(list.reviewSummary ?? "Tallyglow").fontWeight(.semibold)
+            Text(list.reviewSummary ?? list.name).fontWeight(.semibold)
             if list.sections.isEmpty && list.statusMessage == nil {
                 Text(list.heading).foregroundStyle(.secondary)
             }

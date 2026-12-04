@@ -10,12 +10,19 @@ struct Chat {
     let title: String
     let activityAt: Date
     let isUnread: Bool?
+    /// Where choosing the chat leads, when its agent supports more than the default.
+    let destination: URL?
+    /// Shown beside the title when choosing the chat does something other than opening it.
+    let actionNote: String?
 
-    init(id: String, title: String, activityAt: Date = .distantPast, isUnread: Bool? = nil) {
+    init(id: String, title: String, activityAt: Date = .distantPast, isUnread: Bool? = nil,
+         destination: URL? = nil, actionNote: String? = nil) {
         self.id = id
         self.title = title
         self.activityAt = activityAt
         self.isUnread = isUnread
+        self.destination = destination
+        self.actionNote = actionNote
     }
 }
 

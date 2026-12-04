@@ -39,8 +39,8 @@ extension Signal {
 
 final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let monitor = DispatchQueue(label: "local.tallyglow.monitor", qos: .utility)
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let menu = NSMenu()
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let chatMenu = NSMenu()
     private let hover = ChatHover()
     private let configuration = AgentSettingsModel()
     private let notifications = AgentNotifications()
@@ -58,17 +58,10 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var current: Dashboard?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        item.autosaveName = "CodexStatus"
-        menu.delegate = self
-        item.menu = menu
-        if let button = item.button {
-            button.imagePosition = .imageOnly
-            hover.attach(to: button)
-        }
+        configureStatusItem()
         configuration.didChange = { [weak self] in
             guard let self else { return }
-            self.hover.update(self.chatList)
-            self.updateIndicator()
+            self.updateIndicatorViews()
             self.refresh()
         }
         configuration.previewMixedProgress = { [weak self] style in self?.previewIcon(style) }
@@ -80,7 +73,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notifications.permissionRequestFailed = { [weak self] in
             self?.configuration.error = "macOS could not enable notifications for Tallyglow."
         }
-        notifications.openChat = { [weak self] url in
+        notifications.openChat = { [weak self] url, _ in
             if let url { self?.openChat(at: url) }
             else { self?.showChatMenu() }
         }
@@ -91,7 +84,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self, selector: #selector(accessibilityOptionsChanged(_:)),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
         )
-        updateIndicator()
+        updateIndicators()
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             self?.refresh()
@@ -108,9 +101,10 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === chatMenu else { return }
         menu.removeAllItems()
         let list = chatList
-        menu.addItem(.sectionHeader(title: list.reviewSummary ?? "Tallyglow"))
+        menu.addItem(.sectionHeader(title: list.reviewSummary ?? list.name))
         if list.sections.isEmpty && list.statusMessage == nil {
             menu.addItem(NSMenuItem(title: list.heading, action: nil, keyEquivalent: ""))
         }
@@ -124,17 +118,24 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(action("Settings…", #selector(openSettings), key: ","))
-        menu.addItem(action("Open Codex", #selector(openCodex)))
+        if configuration.settings.codexEnabled { menu.addItem(action("Open Codex", #selector(openCodex))) }
+        if current?.agents.contains(where: { $0.id == ClaudeHooks.agentID }) == true {
+            menu.addItem(action("Open Claude", #selector(openClaude)))
+        }
         menu.addItem(action("Quit Tallyglow", #selector(quit), key: "q"))
         refresh()
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        stopIconPreview()
+        guard menu === chatMenu else { return }
         hover.setMenuOpen(true)
+        stopIconPreview()
     }
 
-    func menuDidClose(_ menu: NSMenu) { hover.setMenuOpen(false) }
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === chatMenu else { return }
+        hover.setMenuOpen(false)
+    }
 
     private func refresh() {
         guard !refreshing else {
@@ -148,9 +149,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let result = Dashboard.read(settings: settings, claudeConnected: claudeConnected)
             DispatchQueue.main.async {
                 self.refreshing = false
-                self.current = result
-                self.hover.update(self.chatList)
-                self.updateIndicator()
+                self.applyDashboard(result)
                 self.notifications.update(result, settings: self.configuration.settings)
                 if let action = self.shortcutAfterRefresh {
                     self.shortcutAfterRefresh = nil
@@ -164,54 +163,104 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private var dashboardTitle: String {
-        guard let current else { return "Checking agents…" }
-        if current.agents.isEmpty { return "No agents connected" }
-        if let review = current.reviewSummary {
-            switch current.signal {
+    private func configureStatusItem() {
+        statusItem.autosaveName = "CodexStatus"
+        chatMenu.delegate = self
+        statusItem.menu = chatMenu
+        if let button = statusItem.button {
+            button.imageScaling = .scaleNone
+            hover.attach(to: button)
+        }
+    }
+
+    private func applyDashboard(_ dashboard: Dashboard) {
+        current = dashboard
+        updateIndicatorViews()
+    }
+
+    private func dashboardTitle(_ dashboard: Dashboard?) -> String {
+        guard let dashboard else { return "Checking agents…" }
+        if dashboard.agents.isEmpty { return "No agents connected" }
+        if let review = dashboard.reviewSummary {
+            switch dashboard.signal {
             case .questions: return "Needs input · \(review)"
             case .working: return "Working · \(review)"
             default: return review
             }
         }
-        return current.signal?.title ?? "Agent status unavailable"
+        return dashboard.signal?.title ?? "Agent status unavailable"
     }
 
     private var chatList: ChatList {
         ChatList(dashboard: current, maximumChats: configuration.settings.maximumChats)
     }
 
-    private var workingProgressStyle: MixedProgressStyle? {
+    private func updateIndicatorViews() {
+        updateIndicators()
+        hover.update(chatList)
+    }
+
+    private func displayedStyle(for dashboard: Dashboard?) -> MixedProgressStyle? {
         let style = configuration.settings.mixedProgressStyle
-        guard current?.signal == .working, style != .off else { return nil }
-        if current?.hasMixedProgress == true || style.isAnimated { return style }
+        guard dashboard?.signal == .working, style != .off else { return nil }
+        if dashboard?.hasMixedProgress == true || style.isAnimated { return style }
         return nil
     }
 
-    private var displayedStyle: MixedProgressStyle? { iconPreview ?? workingProgressStyle }
-    private var showsReadyInProgressIcon: Bool { iconPreview != nil || current?.hasMixedProgress == true }
-
-    private func updateIndicator() {
-        guard let button = item.button else { return }
-        let signal = current?.signal
-        let title = iconPreview.map { "Previewing \($0.title)" } ?? dashboardTitle
+    private func updateIndicators() {
+        guard let button = statusItem.button else { return }
         button.title = iconPreview == nil ? "" : "Preview"
         button.imagePosition = iconPreview == nil ? .imageOnly : .imageLeading
-        let style = displayedStyle
-        let showsAnimation = style?.isAnimated == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if let style, showsAnimation || showsReadyInProgressIcon {
-            drawFrame(style, animated: showsAnimation)
-        } else if let icon = (signal ?? .idle).icon(for: button.effectiveAppearance, accessibilityDescription: title) {
-            showIcon(icon, on: button)
-        }
-        setAnimationRunning(showsAnimation)
+        let title = iconPreview.map { "Previewing \($0.title)" } ?? dashboardTitle(current)
         button.setAccessibilityLabel("Tallyglow, \(title)")
+        setAnimationRunning(renderStatusImage())
+    }
+
+    @discardableResult
+    private func renderStatusImage() -> Bool {
+        guard let button = statusItem.button else { return false }
+        let appearance = button.effectiveAppearance
+        let animationAllowed = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let separated = current?.menuBarDashboards
+        let primary = separated?.primary
+        let claude = separated?.claude
+        let primaryMark: AgentStatusMark? = configuration.settings.codexEnabled ? .gpt : nil
+        let primaryStyle = iconPreview ?? displayedStyle(for: primary)
+        let claudeStyle = displayedStyle(for: claude)
+        var images: [NSImage] = []
+        if let claude, let image = statusImage(for: claude, mark: .claude, style: claudeStyle,
+                                               appearance: appearance, animationAllowed: animationAllowed) {
+            images.append(image)
+        }
+        if claude == nil || primary?.agents.isEmpty == false || iconPreview != nil,
+           let image = statusImage(for: primary, mark: primaryMark, style: primaryStyle,
+                                   appearance: appearance, animationAllowed: animationAllowed, preview: iconPreview != nil) {
+            images.append(image)
+        }
+        button.image = AgentStatusMark.join(images)
+        return animationAllowed && (primaryStyle?.isAnimated == true || claudeStyle?.isAnimated == true)
+    }
+
+    private func statusImage(for dashboard: Dashboard?, mark: AgentStatusMark?, style: MixedProgressStyle?,
+                             appearance: NSAppearance, animationAllowed: Bool, preview: Bool = false) -> NSImage? {
+        let mixed = dashboard?.hasMixedProgress == true
+        let animated = style?.isAnimated == true && animationAllowed
+        let icon: NSImage?
+        if let style, animated || preview || mixed {
+            icon = style.image(appearance: appearance, time: Date().timeIntervalSinceReferenceDate,
+                               animated: animated, hasReadyResults: preview || mixed)
+        } else {
+            icon = (dashboard?.signal ?? .idle).icon(for: appearance, accessibilityDescription: dashboardTitle(dashboard))
+        }
+        guard let icon else { return nil }
+        let badged = ReadyBadge.image(over: icon, count: dashboard?.unreadReadyCount ?? 0, appearance: appearance)
+        return mark?.image(beside: badged, appearance: appearance) ?? badged
     }
 
     private func previewIcon(_ style: MixedProgressStyle) {
         iconPreviewTimer?.invalidate()
         iconPreview = style
-        updateIndicator()
+        updateIndicators()
         let timer = Timer(timeInterval: 3, repeats: false) { [weak self] _ in self?.stopIconPreview() }
         iconPreviewTimer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -222,25 +271,13 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         iconPreviewTimer = nil
         guard iconPreview != nil else { return }
         iconPreview = nil
-        updateIndicator()
-    }
-
-    private func drawFrame(_ style: MixedProgressStyle, animated: Bool) {
-        guard let button = item.button else { return }
-        let icon = style.image(appearance: button.effectiveAppearance, time: Date().timeIntervalSinceReferenceDate,
-                               animated: animated, hasReadyResults: showsReadyInProgressIcon)
-        showIcon(icon, on: button)
-    }
-
-    private func showIcon(_ icon: NSImage, on button: NSStatusBarButton) {
-        button.image = ReadyBadge.image(over: icon, count: current?.unreadReadyCount ?? 0, appearance: button.effectiveAppearance)
+        updateIndicators()
     }
 
     private func setAnimationRunning(_ running: Bool) {
         if running && animationTimer == nil {
             let timer = Timer(timeInterval: 1 / 12, repeats: true) { [weak self] _ in
-                guard let self, let style = self.displayedStyle else { return }
-                self.drawFrame(style, animated: true)
+                self?.renderStatusImage()
             }
             timer.tolerance = 0.015
             animationTimer = timer
@@ -251,11 +288,11 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func accessibilityOptionsChanged(_ notification: Notification) { updateIndicator() }
+    @objc private func accessibilityOptionsChanged(_ notification: Notification) { updateIndicators() }
 
     private func addSection(_ section: ChatSection, to menu: NSMenu) {
         menu.addItem(.sectionHeader(title: section.heading))
-        let appearance = item.button?.effectiveAppearance ?? NSApp.effectiveAppearance
+        let appearance = statusItem.button?.effectiveAppearance ?? NSApp.effectiveAppearance
         for row in section.rows {
             let title = row.title.count > 64 ? String(row.title.prefix(63)) + "…" : row.title
             let needsReview = row.needsReview(in: section.signal)
@@ -317,6 +354,52 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func openChat(at url: URL) {
+        switch url.scheme {
+        case "codex": openCodexChat(at: url)
+        case "claude": openClaudeSession(at: url)
+        case ClaudeDesktopSessions.resumeScheme: copyResumeCommand(for: url)
+        default: return
+        }
+    }
+
+    private func openClaudeSession(at url: URL) {
+        guard url.host == "code", url.path == "/continue",
+              let session = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first(where: { $0.name == "session" })?.value,
+              ClaudeDesktopSessions.isSessionID(session) else { return }
+        let workspace = NSWorkspace.shared
+        guard let app = workspace.urlForApplication(withBundleIdentifier: ClaudeDesktopSessions.bundleIdentifier) else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        workspace.open([url], withApplicationAt: app, configuration: configuration) { [weak self] _, error in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, error == nil else { return }
+                self.markClaudeSessionViewed(leadingTo: url)
+            }
+        }
+    }
+
+    private func copyResumeCommand(for url: URL) {
+        guard let command = ClaudeDesktopSessions.resumeCommand(for: url) else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(command, forType: .string) else { return }
+        markClaudeSessionViewed(leadingTo: url)
+    }
+
+    /// A ready result stops counting as unread once Tallyglow has taken the person to it.
+    private func markClaudeSessionViewed(leadingTo url: URL) {
+        guard let snapshot = current?.agents.first(where: { $0.id == ClaudeHooks.agentID })?.snapshot else { return }
+        let sessions = (snapshot.questions + snapshot.working + snapshot.completed)
+            .filter { $0.destination == url }.map(\.id)
+        guard !sessions.isEmpty else { return }
+        monitor.async {
+            for session in sessions { try? AgentEvents().markViewed(agent: ClaudeHooks.agentID, session: session) }
+            DispatchQueue.main.async { self.refresh() }
+        }
+    }
+
+    private func openCodexChat(at url: URL) {
         let workspace = NSWorkspace.shared
         guard let app = workspace.urlForApplication(withBundleIdentifier: "com.openai.codex") else { return }
         let previous = selectedChat
@@ -336,13 +419,20 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showChatMenu() {
-        guard let button = item.button, button.window?.isVisible == true else { return }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
+        guard let button = statusItem.button, button.window?.isVisible == true else { return }
+        let y = button.isFlipped ? button.bounds.maxY : button.bounds.minY
+        chatMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
     }
 
     @objc private func openCodex() {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    @objc private func openClaude() {
+        let workspace = NSWorkspace.shared
+        guard let url = workspace.urlForApplication(withBundleIdentifier: ClaudeDesktopSessions.bundleIdentifier) else { return }
+        workspace.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
 
     @objc private func openSettings() {

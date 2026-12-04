@@ -55,7 +55,7 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     var permissionChanged: ((NotificationPermission) -> Void)?
     var permissionRequestFailed: (() -> Void)?
-    var openChat: ((URL?) -> Void)?
+    var openChat: ((URL?, String) -> Void)?
 
     func start() {
         center.delegate = self
@@ -96,8 +96,8 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
             content.body = alert.row.title
             content.threadIdentifier = alert.row.agentID
             content.sound = .default
-            if alert.row.destination != nil {
-                content.userInfo = ["codexChatID": alert.row.chat.id]
+            if let destination = alert.row.destination {
+                content.userInfo = ["destination": destination.absoluteString]
             }
             let id = "\(alert.signal.rawValue)/\(alert.row.id)"
             center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { [weak self] error in
@@ -116,9 +116,12 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-            let chatID = response.notification.request.content.userInfo["codexChatID"] as? String
-            let destination = chatID.flatMap(ChatRow.codexDestination(chatID:))
-            DispatchQueue.main.async { [weak self] in self?.openChat?(destination) }
+            let content = response.notification.request.content
+            let chatID = content.userInfo["codexChatID"] as? String
+            let destination = (content.userInfo["destination"] as? String).flatMap(URL.init(string:))
+                ?? chatID.flatMap(ChatRow.codexDestination(chatID:))
+            let agentID = content.threadIdentifier
+            DispatchQueue.main.async { [weak self] in self?.openChat?(destination, agentID) }
         }
         completionHandler()
     }

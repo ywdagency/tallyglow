@@ -257,7 +257,7 @@ struct AgentSettingsView: View {
                 }
                 Divider().padding(.leading, 12)
                 row("Claude Code", detail: model.claudeConnected
-                    ? "Connected via Claude Code hooks"
+                    ? "Connected · Claude status in the menu bar"
                     : "Local sessions via Claude Code hooks") {
                     Button(model.claudeConnected ? "Disconnect" : "Connect") {
                         model.setClaudeConnected(!model.claudeConnected)

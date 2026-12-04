@@ -17,7 +17,7 @@ cp "$source_dir/assets/Tallyglow.icns" "$bundle/Contents/Resources/"
 compile() {
     local architecture="$1" output="$2"
     xcrun --sdk macosx swiftc -O -warnings-as-errors -target "$architecture-apple-macos14.0" \
-        "$source_dir/Status.swift" "$source_dir/Agents.swift" "$source_dir/ClaudeHooks.swift" \
+        "$source_dir/Status.swift" "$source_dir/Agents.swift" "$source_dir/ClaudeHooks.swift" "$source_dir/ClaudeDesktop.swift" \
         "$source_dir/MixedProgress.swift" "$source_dir/ReadyBadge.swift" "$source_dir/ChatList.swift" "$source_dir/SettingsView.swift" \
         "$source_dir/AgentNotifications.swift" "$source_dir/ChatShortcuts.swift" "$source_dir/main.swift" -lsqlite3 \
         -o "$output"
